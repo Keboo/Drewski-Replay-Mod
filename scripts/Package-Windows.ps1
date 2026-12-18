@@ -9,7 +9,7 @@ Add-Type -AssemblyName System.IO.Compression,System.IO.Compression.FileSystem
 # Only ship the runtime folders, manuals and their explicitly recognized file types.
 # QA runs, local settings and source-control metadata have no place in a release archive.
 $files=[Collections.Generic.List[string]]::new()
-foreach ($relative in 'Drewski Replay Tools.exe','Start here.txt','docs/Using the toolkit.md','docs/Server-admin-guide.md','docs/Third-party notices.md','runtime/node.exe','runtime/NODE-LICENSE.txt','scripts/mission-files.cjs','scripts/Install-Viewer.ps1','scripts/viewer-hashes.json') {
+foreach ($relative in 'Drewski Replay Tools.exe','Start here.txt','LICENSE.md','docs/Using the toolkit.md','docs/Server-admin-guide.md','docs/Third-party notices.md','runtime/node.exe','runtime/NODE-LICENSE.txt','scripts/mission-files.cjs','scripts/Install-Viewer.ps1','scripts/viewer-hashes.json') {
     $file=Join-Path $root $relative
     if (!([IO.File]::Exists($file))) {throw "Required distribution file is missing: $relative"}
     $files.Add($file)

@@ -41,6 +41,10 @@ Start with the function map to find the owner of a menu, capture field, conversi
 
 [Function map and build steps](docs/Maintenance.md) · [Validation guide](validation/README.md) · [Third-party notices](docs/Third-party%20notices.md)
 
+## License
+
+The project uses the [Arma Public License Share Alike (APL-SA)](LICENSE.md) for covered code and documentation. You may modify and redistribute that material for noncommercial Arma use with credit and share-alike terms. See the [license scope](LICENSE.md#scope) for earlier contributions and third-party material.
+
 ## Contributors
 
 - [@ValerieOSD](https://github.com/ValerieOSD) — Editor objects, hidden terrain, doors, ragdolls, playback performance and timeline scrubbing.
