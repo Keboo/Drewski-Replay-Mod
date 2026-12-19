@@ -26,7 +26,7 @@ function Get-InstallerRelease([string]$ReleaseTag,[string]$Repo) {
     return ($json | ConvertFrom-Json)
 }
 
-function Expand-InstallerToolkit([string]$Zip,[string]$Destination) {
+function Expand-InstallerToolkit([string]$Zip,[string]$Destination,[string]$Version,[switch]$RequirePortable) {
     Add-Type -AssemblyName System.IO.Compression,System.IO.Compression.FileSystem
     $base=[IO.Path]::GetFullPath($Destination)+[IO.Path]::DirectorySeparatorChar
     $members=[Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
@@ -51,6 +51,21 @@ function Expand-InstallerToolkit([string]$Zip,[string]$Destination) {
     } finally { $archive.Dispose() }
     [IO.Compression.ZipFile]::ExtractToDirectory($Zip,$Destination)
     $toolkit=Join-Path $Destination 'Drewski Replay Tools'
+    $portable=Test-Path -LiteralPath (Join-Path $toolkit '.portable') -PathType Leaf
+    if ($RequirePortable -and !$portable) { throw 'Velopack did not produce a portable ZIP.' }
+    if ($portable) {
+        foreach ($name in 'Update.exe','Drewski Replay Tools.exe','current\sq.version') {
+            if (!(Test-Path -LiteralPath (Join-Path $toolkit $name) -PathType Leaf)) {
+                throw "The portable ZIP is missing '$name'."
+            }
+        }
+        $toolkit=Join-Path $toolkit 'current'
+        $manifest=[xml](Get-Content -LiteralPath (Join-Path $toolkit 'sq.version') -Raw)
+        if ($manifest.package.metadata.id -cne 'DrewskiReplayTools' -or
+            ($Version -and $manifest.package.metadata.version -cne $Version)) {
+            throw 'The portable ZIP manifest does not match this application and release version.'
+        }
+    }
     foreach ($name in 'Drewski Replay Tools.exe','Velopack.dll','Newtonsoft.Json.dll',
         'docs\Third-party notices.md','Support\runtime\node.exe','Support\producer\Convert-Replay.ps1',
         'Support\recorder\Install-Recorder.ps1','viewer\@DrewskiReplayMod\addons\dr_portable.pbo') {
@@ -59,6 +74,30 @@ function Expand-InstallerToolkit([string]$Zip,[string]$Destination) {
         }
     }
     return $toolkit
+}
+
+function New-PortableInstallerZip([string]$PortableZip,[string]$Destination,[string]$Version) {
+    Add-Type -AssemblyName System.IO.Compression,System.IO.Compression.FileSystem
+    $source=[IO.Compression.ZipFile]::OpenRead($PortableZip)
+    try {
+        $target=[IO.Compression.ZipFile]::Open($Destination,[IO.Compression.ZipArchiveMode]::Create)
+        try {
+            foreach ($entry in $source.Entries) {
+                $copy=$target.CreateEntry('Drewski Replay Tools/'+$entry.FullName,[IO.Compression.CompressionLevel]::Optimal)
+                $inputStream=$entry.Open()
+                try {
+                    $outputStream=$copy.Open()
+                    try { $inputStream.CopyTo($outputStream) } finally { $outputStream.Dispose() }
+                } finally { $inputStream.Dispose() }
+            }
+        } finally { $target.Dispose() }
+    } finally { $source.Dispose() }
+    $check=Join-Path ([IO.Path]::GetTempPath()) ('Drewski-portable-check-'+[guid]::NewGuid().ToString('N'))
+    try {
+        [void](Expand-InstallerToolkit $Destination $check $Version -RequirePortable)
+    } finally {
+        if (Test-Path -LiteralPath $check) { Remove-Item -LiteralPath $check -Recurse -Force }
+    }
 }
 
 function New-InstallerArtifacts([string]$Toolkit,[string]$Version,[string]$Output) {
@@ -83,16 +122,16 @@ function New-InstallerArtifacts([string]$Toolkit,[string]$Version,[string]$Outpu
     if ($full.Count -ne 1 -or !(Test-Path -LiteralPath (Join-Path $Output $full[0].FileName) -PathType Leaf)) {
         throw 'Velopack did not produce the full update package referenced by its feed.'
     }
+    $portable=@(Get-ChildItem -LiteralPath $Output -Filter '*-Portable.zip' -File)
+    if ($portable.Count -ne 1) { throw 'Velopack did not produce exactly one portable ZIP.' }
+    New-PortableInstallerZip $portable[0].FullName (Join-Path $Output 'Drewski-Replay-Tools-Windows-x64.zip') $Version
 }
 
 function Invoke-ReleaseInstaller([string]$ReleaseTag,[string]$Repo,[string]$Scratch) {
     if (!$ReleaseTag -or $Repo -notmatch '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$') { throw 'Supply a release tag and an owner/repository.' }
     $release=Get-InstallerRelease $ReleaseTag $Repo
     $installerName='Drewski-Replay-Tools-Setup.exe'
-    if (@($release.assets | Where-Object { $_.name -eq $installerName }).Count) {
-        Write-Host "Installer already exists on $($release.tagName); nothing to do."
-        return
-    }
+    $hasInstaller=@($release.assets | Where-Object { $_.name -eq $installerName }).Count -gt 0
     $version=Get-InstallerVersion $release.tagName
     $zipName='Drewski-Replay-Tools-Windows-x64.zip'
     if (@($release.assets | Where-Object { $_.name -eq $zipName }).Count -ne 1) {
@@ -103,7 +142,16 @@ function Invoke-ReleaseInstaller([string]$ReleaseTag,[string]$Repo,[string]$Scra
     [void][IO.Directory]::CreateDirectory($work)
     try {
         Invoke-InstallerGh @('release','download',$release.tagName,'--repo',$Repo,'--pattern',$zipName,'--dir',$work)
-        $toolkit=Expand-InstallerToolkit (Join-Path $work $zipName) (Join-Path $work 'extracted')
+        $toolkit=Expand-InstallerToolkit (Join-Path $work $zipName) (Join-Path $work 'extracted') $version
+        $isPortable=Test-Path -LiteralPath (Join-Path ([IO.Path]::GetDirectoryName($toolkit)) '.portable') -PathType Leaf
+        if ($hasInstaller -and $isPortable) {
+            if (@($release.assets | Where-Object { $_.name -eq 'releases.win.json' }).Count -ne 1 -or
+                @($release.assets | Where-Object { $_.name -like '*-full.nupkg' }).Count -ne 1) {
+                throw 'The release has a portable ZIP and installer but is missing its update artifacts.'
+            }
+            Write-Host "Portable ZIP and installer already exist on $($release.tagName); nothing to do."
+            return
+        }
         $output=Join-Path $work 'artifacts'
         New-InstallerArtifacts $toolkit $version $output
         $files=@(Get-ChildItem -LiteralPath $output -File | Where-Object {
@@ -111,7 +159,11 @@ function Invoke-ReleaseInstaller([string]$ReleaseTag,[string]$Repo,[string]$Scra
         } | Sort-Object Name)
         $release=Get-InstallerRelease $release.tagName $Repo
         foreach ($file in $files) {
-            if (@($release.assets | Where-Object { $_.name -eq $file.Name }).Count) {
+            $exists=@($release.assets | Where-Object { $_.name -eq $file.Name }).Count -gt 0
+            if ($hasInstaller) {
+                if (!$exists) { throw "The existing installer is missing update artifact '$($file.Name)'. Repair the incomplete release before retrying." }
+                # Preserve the original installer's feed and package when upgrading only its ZIP.
+            } elseif ($exists) {
                 $existing=Join-Path $work 'existing'
                 [void][IO.Directory]::CreateDirectory($existing)
                 Invoke-InstallerGh @('release','download',$release.tagName,'--repo',$Repo,'--pattern',$file.Name,'--dir',$existing)
@@ -122,9 +174,14 @@ function Invoke-ReleaseInstaller([string]$ReleaseTag,[string]$Repo,[string]$Scra
                 Invoke-InstallerGh @('release','upload',$release.tagName,$file.FullName,'--repo',$Repo)
             }
         }
+        if (!$isPortable) {
+            Invoke-InstallerGh @('release','upload',$release.tagName,(Join-Path $output $zipName),'--repo',$Repo,'--clobber')
+        }
         # Upload the installer last, so its presence marks a completed release.
-        Invoke-InstallerGh @('release','upload',$release.tagName,(Join-Path $output $installerName),'--repo',$Repo)
-        Write-Host "Installer and update artifacts uploaded to $($release.tagName)."
+        if (!$hasInstaller) {
+            Invoke-InstallerGh @('release','upload',$release.tagName,(Join-Path $output $installerName),'--repo',$Repo)
+        }
+        Write-Host "Portable ZIP, installer and update artifacts are ready on $($release.tagName)."
     } finally { Remove-Item -LiteralPath $work -Recurse -Force }
 }
 
