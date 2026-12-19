@@ -107,7 +107,7 @@ function Invoke-ReleaseInstaller([string]$ReleaseTag,[string]$Repo,[string]$Scra
         $output=Join-Path $work 'artifacts'
         New-InstallerArtifacts $toolkit $version $output
         $files=@(Get-ChildItem -LiteralPath $output -File | Where-Object {
-            $_.Extension -eq '.nupkg' -or $_.Name -in 'releases.win.json','RELEASES'
+            $_.Extension -eq '.nupkg' -or $_.Name -eq 'releases.win.json'
         } | Sort-Object Name)
         $release=Get-InstallerRelease $release.tagName $Repo
         foreach ($file in $files) {

@@ -13,6 +13,11 @@ jobs:
       - name: Build desktop tool
         shell: powershell
         run: .\Build.ps1
+      - name: Test updater and installer packaging
+        shell: powershell
+        run: |
+          .\validation\Test-Updater.ps1
+          .\validation\Test-ReleaseInstaller.ps1
       - name: Test recorder installation
         shell: powershell
         run: .\recorder\tests\Test-Install.ps1

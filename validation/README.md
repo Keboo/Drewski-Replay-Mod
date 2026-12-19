@@ -5,6 +5,8 @@ Run commands from the source root. Use a disposable mission and destination fold
 | Check | Command or fixture | Pass condition |
 | --- | --- | --- |
 | Desktop build | `.\Build.ps1` | Produces the Windows executable |
+| Updater HTTPS | `.\validation\Test-Updater.ps1` after building | Config-free app sources connect to a TLS 1.2-only feed fixture using runtime defaults |
+| Installer uploads | `.\validation\Test-ReleaseInstaller.ps1` | Uploads the full package and `releases.win.json`, excludes legacy `RELEASES`, and uploads setup last |
 | Recorder installation | `.\recorder\tests\Test-Install.ps1` | Preflight, repeat installation, local edits, backup handling and remote execution checks pass |
 | Recording and conversion | `node producer/tests/smoke.cjs` on a PC with Arma 3 and Node | Selects the requested round, preserves samples and gestures, verifies the PBO, and handles invalid or duplicate destinations |
 | Packaged application | `powershell.exe -STA -File validation/Desktop-Smoke.ps1 -ToolkitDirectory "<extracted app folder>" -Recording "<test RPT>"` | App buttons install, export and convert a mission, then install the replay and verify the server mod and key |

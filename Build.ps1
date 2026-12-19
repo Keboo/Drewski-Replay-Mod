@@ -29,17 +29,18 @@ $references += @('System.IO.Compression.dll','System.IO.Compression.FileSystem.d
 $references += $runtime | ForEach-Object { '/reference:' + $_ }
 $temp = Join-Path $PSScriptRoot ("app-" + [guid]::NewGuid().ToString('N') + ".exe")
 try {
-    & $csc /nologo /target:winexe /platform:x64 /optimize+ /codepage:65001 /reference:System.Xaml.dll /reference:System.Windows.Forms.dll @references "/resource:$PSScriptRoot\app\Theme.xaml,theme.xaml" "/out:$temp" "$PSScriptRoot\app\ReplayTools.cs" "$PSScriptRoot\app\AppUpdates.cs"
+    & $csc /nologo /target:winexe /platform:x64 /optimize+ /codepage:65001 /reference:System.Xaml.dll /reference:System.Windows.Forms.dll @references "/resource:$PSScriptRoot\app\Theme.xaml,theme.xaml" "/out:$temp" "$PSScriptRoot\app\AssemblyInfo.cs" "$PSScriptRoot\app\ReplayTools.cs" "$PSScriptRoot\app\AppUpdates.cs"
     if ($LASTEXITCODE -ne 0) { throw 'Desktop app compilation failed.' }
     foreach ($dll in $runtime) {
         [IO.File]::Copy($dll,(Join-Path $PSScriptRoot ([IO.Path]::GetFileName($dll))),$true)
     }
-    [IO.File]::WriteAllText((Join-Path $PSScriptRoot 'Drewski Replay Tools.exe.config'),'<configuration><startup><supportedRuntime version="v4.0" sku=".NETFramework,Version=v4.7.2" /></startup></configuration>')
     $dest = Join-Path $PSScriptRoot 'Drewski Replay Tools.exe'
     if ([IO.File]::Exists($dest)) {
         $old = "$temp.previous"
         [IO.File]::Replace($temp,$dest,$old)
         [IO.File]::Delete($old)
     } else { [IO.File]::Move($temp,$dest) }
+    $config = "$dest.config"
+    if ([IO.File]::Exists($config)) { [IO.File]::Delete($config) }
     Write-Output "Built $dest"
 } finally { if ([IO.File]::Exists($temp)) { [IO.File]::Delete($temp) } }
