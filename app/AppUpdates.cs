@@ -28,6 +28,9 @@ internal sealed class AppUpdates : IDisposable {
         get { return !closed && manager.IsInstalled && !busy && (pending == null || !jobRunning()); }
     }
     public bool IsInstalled { get { return manager.IsInstalled; } }
+    public Uri ReleaseNotesUrl {
+        get { return available!=null || pending!=null ? new Uri(RepositoryUrl+"/releases/latest") : null; }
+    }
 
     public AppUpdates(UpdateManager manager,Func<bool> jobRunning,Action changed,Action<string> log,Action<VelopackAsset> apply=null) {
         this.manager=manager; this.jobRunning=jobRunning; this.changed=changed; this.log=log;

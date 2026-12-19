@@ -16,14 +16,114 @@ using System.IO;
 using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
+using System.Reflection;
 using System.Security.Authentication;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+using System.Threading;
 using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Documents;
+using System.Windows.Threading;
+using Drewski.Replay;
+using Velopack;
+using Velopack.Locators;
+using Velopack.Logging;
+using Velopack.Sources;
 
 internal static class UpdaterChecks {
+    sealed class Feed : IUpdateSource {
+        public VelopackAsset Asset;
+        public Action OnDownload;
+        public Task<VelopackAssetFeed> GetReleaseFeed(IVelopackLogger log,string appId,string channel,Guid? stagingId,VelopackAsset latestLocalRelease) {
+            return Task.FromResult(new VelopackAssetFeed {Assets=Asset==null ? new VelopackAsset[0] : new[]{Asset}});
+        }
+        public Task DownloadReleaseEntry(IVelopackLogger log,VelopackAsset asset,string path,Action<int> progress,CancellationToken cancel) {
+            OnDownload();
+            throw new IOException("Fixture download failure.");
+        }
+    }
+    static readonly BindingFlags PrivateInstance=BindingFlags.NonPublic|BindingFlags.Instance;
+    static object Field(Studio window,string name) {return typeof(Studio).GetField(name,PrivateInstance).GetValue(window);}
+    static void Wait(Task task) {
+        if(!task.IsCompleted) {
+            var dispatcher=Dispatcher.CurrentDispatcher;
+            var frame=new DispatcherFrame();
+            task.ContinueWith(delegate {dispatcher.BeginInvoke(new Action(delegate {frame.Continue=false;}));});
+            Dispatcher.PushFrame(frame);
+        }
+        task.GetAwaiter().GetResult();
+    }
+    static void CheckLink(Studio window,bool visible) {
+        var notes=(TextBlock)Field(window,"releaseNotes");
+        var link=(Hyperlink)Field(window,"releaseNotesLink");
+        if(notes.Visibility!=(visible ? Visibility.Visible : Visibility.Collapsed))
+            throw new InvalidOperationException("Incorrect release notes visibility.");
+        if(!visible) {
+            if(link.NavigateUri!=null)throw new InvalidOperationException("Hidden release notes still have a destination.");
+            return;
+        }
+        if(link.NavigateUri==null || link.NavigateUri.AbsoluteUri!=AppUpdates.RepositoryUrl+"/releases/latest")
+            throw new InvalidOperationException("Release notes do not target the stable GitHub release.");
+        if(new TextRange(link.ContentStart,link.ContentEnd).Text!="release notes")
+            throw new InvalidOperationException("Incorrect hyperlink label.");
+        var panel=(StackPanel)notes.Parent;
+        int index=panel.Children.IndexOf(notes);
+        if(index==0 || panel.Children[index-1]!=Field(window,"updateStatus") || panel.Children[index+1]!=Field(window,"updateAction"))
+            throw new InvalidOperationException("Release notes must appear below the update text and above its action.");
+    }
+    static void CheckReleaseNotes(string work) {
+        var asset=new VelopackAsset {
+            PackageId="DrewskiReplayTools",Version=new SemanticVersion(2,0,0),Type=VelopackAssetType.Full,
+            FileName="DrewskiReplayTools-2.0.0-full.nupkg",SHA1=new string('0',40),Size=1
+        };
+        var feed=new Feed();
+        var window=new Studio();
+        try {
+            CheckLink(window,false);
+            var locator=new TestVelopackLocator(asset.PackageId,"1.0.0",work,null);
+            var manager=new UpdateManager(feed,null,locator);
+            var refresh=typeof(Studio).GetMethod("RefreshUpdates",PrivateInstance);
+            string updateLog="";
+            var updates=new AppUpdates(manager,delegate {return false;},delegate {refresh.Invoke(window,null);},delegate(string message) {updateLog=message;});
+            typeof(Studio).GetField("updates",PrivateInstance).SetValue(window,updates);
+            Wait(updates.StartAsync());CheckLink(window,false);
+            feed.Asset=asset;
+            Wait(updates.CheckAsync());CheckLink(window,true);
+            bool downloadObserved=false;
+            feed.OnDownload=delegate {
+                window.Dispatcher.Invoke(new Action(delegate {
+                    CheckLink(window,true);
+                    if(((Button)Field(window,"updateAction")).IsEnabled)
+                        throw new InvalidOperationException("Download action should be disabled while downloading.");
+                    downloadObserved=true;
+                }));
+            };
+            Wait(updates.ActAsync());
+            if(!downloadObserved)throw new InvalidOperationException("Release notes were not usable during download. "+updateLog);
+            if(!updates.HasError)throw new InvalidOperationException("Expected the fixture download to fail.");
+            CheckLink(window,true);
+        } finally {window.Close();}
+        window=new Studio();
+        try {
+            var locator=new TestVelopackLocator(asset.PackageId,"1.0.0",work,work,work,Path.Combine(work,"Update.exe"),"win",null,asset,null);
+            var manager=new UpdateManager(new Feed(),null,locator);
+            var refresh=typeof(Studio).GetMethod("RefreshUpdates",PrivateInstance);
+            var updates=new AppUpdates(manager,delegate {return true;},delegate {refresh.Invoke(window,null);},delegate {});
+            typeof(Studio).GetField("updates",PrivateInstance).SetValue(window,updates);
+            Wait(updates.StartAsync());
+            if(updates.ButtonText!="Restart & apply")throw new InvalidOperationException("Expected a pending restart.");
+            CheckLink(window,true);
+            Wait(updates.ActAsync());CheckLink(window,true);
+        } finally {window.Close();}
+        Console.WriteLine("PASS: Release notes visibility, placement and destination across update states.");
+    }
+    [STAThread]
     public static int Main() {
         try {
+            SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+            CheckReleaseNotes(AppDomain.CurrentDomain.BaseDirectory);
             using(var rsa=RSA.Create()) {
                 rsa.KeySize=2048;
                 var certificateRequest=new CertificateRequest("CN=localhost",rsa,HashAlgorithmName.SHA256,RSASignaturePadding.Pkcs1);
@@ -82,9 +182,9 @@ internal static class UpdaterChecks {
     $references+=$runtime | ForEach-Object { '/reference:'+$_ }
     $exe=Join-Path $work 'UpdaterChecks.exe'
     & (Join-Path $framework 'csc.exe') /nologo /target:exe /main:UpdaterChecks /platform:x64 /codepage:65001 `
-        /reference:System.Xaml.dll /reference:System.Windows.Forms.dll @references "/out:$exe" $source `
+        /reference:System.Xaml.dll /reference:System.Windows.Forms.dll @references "/out:$exe" "/resource:$root\app\Theme.xaml,theme.xaml" $source `
         (Join-Path $root 'app\AssemblyInfo.cs') (Join-Path $root 'app\ReplayTools.cs') (Join-Path $root 'app\AppUpdates.cs')
     if ($LASTEXITCODE -ne 0) { throw 'Updater regression check compilation failed.' }
     & $exe
-    if ($LASTEXITCODE -ne 0) { throw 'Updater TLS regression check failed.' }
+    if ($LASTEXITCODE -ne 0) { throw 'Updater regression check failed.' }
 } finally { Remove-Item -LiteralPath $work -Recurse -Force }

@@ -10,10 +10,12 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Markup;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using System.Windows.Navigation;
 using System.Windows.Threading;
 using Microsoft.Win32;
 using Forms = System.Windows.Forms;
@@ -70,6 +72,8 @@ internal sealed class Studio : Window {
     readonly Button toggleLog = new Button();
     readonly ProgressBar progress = new ProgressBar();
     readonly TextBlock updateStatus = new TextBlock();
+    readonly TextBlock releaseNotes = new TextBlock();
+    readonly Hyperlink releaseNotesLink = new Hyperlink(new Run("release notes"));
     readonly Button updateAction = new Button();
     AppUpdates updates;
     ScrollViewer contentScroll;
@@ -118,6 +122,14 @@ internal sealed class Studio : Window {
         updateStatus.Text="Install the app to enable updates.";updateStatus.FontSize=12;
         updateStatus.Foreground=Muted;updateStatus.TextWrapping=TextWrapping.Wrap;updateStatus.Margin=new Thickness(0,0,0,7);
         updatePanel.Children.Add(updateStatus);
+        releaseNotes.FontSize=12;releaseNotes.Margin=new Thickness(0,0,0,7);releaseNotes.Visibility=Visibility.Collapsed;
+        releaseNotesLink.Foreground=Mint;
+        releaseNotesLink.RequestNavigate+=delegate(object sender,RequestNavigateEventArgs e) {
+            e.Handled=true;
+            try {Process.Start(new ProcessStartInfo(e.Uri.AbsoluteUri) {UseShellExecute=true});}
+            catch(Exception error) {State("Could not open release notes: "+error.GetBaseException().Message,true);}
+        };
+        releaseNotes.Inlines.Add(releaseNotesLink);updatePanel.Children.Add(releaseNotes);
         updateAction.Padding=new Thickness(8,7,8,7);updateAction.Visibility=Visibility.Collapsed;
         updateAction.Click+=async delegate {if(updates!=null)await updates.ActAsync();};
         updatePanel.Children.Add(updateAction);
@@ -267,6 +279,8 @@ internal sealed class Studio : Window {
         updateStatus.Text=updates.Status;updateStatus.Foreground=updates.HasError?Ink("#E9B297"):Muted;
         updateAction.Content=updates.ButtonText;updateAction.IsEnabled=updates.CanAct;
         updateAction.Visibility=updates.IsInstalled?Visibility.Visible:Visibility.Collapsed;
+        releaseNotesLink.NavigateUri=updates.ReleaseNotesUrl;
+        releaseNotes.Visibility=releaseNotesLink.NavigateUri!=null?Visibility.Visible:Visibility.Collapsed;
     }
     static void OpenFolder(string p){if(!Directory.Exists(p))throw new DirectoryNotFoundException("This folder does not exist yet. Browse to an existing folder or run the export first.");Process.Start("explorer.exe",Paths.Quote(Path.GetFullPath(p)));}
     void StartPs(string name,string script,string dest,string success,params string[] args){
