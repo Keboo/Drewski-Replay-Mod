@@ -2,7 +2,7 @@
 
 ## Record a mission
 
-1. Extract the Windows ZIP. Open **Drewski Replay Tools.exe** and select **Mission recorder**.
+1. Install the Windows toolkit using the installer, or extract the portable ZIP and keep its folders together. Open **Drewski Replay Tools.exe** and select **Mission recorder**.
 2. Choose the editable mission's `mission.sqm`. In Eden, **Scenario → Open Scenario Folder** opens its location. If you only have a PBO, obtain the editable source from the mission author.
 3. Use **Check mission** to preview the installation. For an Eden test, choose **Install recorder**. For a dedicated server, choose a destination and **Install and export PBO**. Upload that PBO to the server's multiplayer missions folder and select it when hosting.
 4. Run the mission with its usual mod preset and RPT logging enabled. Keep the host's RPT when the round ends.

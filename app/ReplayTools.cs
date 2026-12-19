@@ -69,6 +69,9 @@ internal sealed class Studio : Window {
     readonly DispatcherTimer drain = new DispatcherTimer();
     readonly Button toggleLog = new Button();
     readonly ProgressBar progress = new ProgressBar();
+    readonly TextBlock updateStatus = new TextBlock();
+    readonly Button updateAction = new Button();
+    AppUpdates updates;
     ScrollViewer contentScroll;
     bool running, showLog;
     string sourceWarning="";
@@ -88,6 +91,7 @@ internal sealed class Studio : Window {
         Closing+=delegate(object sender,System.ComponentModel.CancelEventArgs e) {
             if (running) { e.Cancel=true; State("Wait for the active file operation to finish before closing.",true); }
         };
+        Closed+=delegate {drain.Stop();if(updates!=null)updates.Dispose();};
     }
     static TextBlock Text(string s,double size,Brush color,bool bold=false) {
         return new TextBlock {Text=s,FontSize=size,Foreground=color,FontWeight=bold?FontWeights.SemiBold:FontWeights.Normal,TextWrapping=TextWrapping.Wrap};
@@ -108,7 +112,16 @@ internal sealed class Studio : Window {
         brand.Children.Add(Text("DREWSKI",18,Type,true)); brand.Children.Add(Text("Replay Tools",14,Muted));
         DockPanel.SetDock(brand,Dock.Top); side.Children.Add(brand);
         var guide=Btn("Help & guides",delegate{Page(3);}); guide.Margin=new Thickness(12,8,12,14);
-        DockPanel.SetDock(guide,Dock.Bottom); side.Children.Add(guide); side.Children.Add(nav);
+        DockPanel.SetDock(guide,Dock.Bottom); side.Children.Add(guide);
+        var updatePanel=new StackPanel {Margin=new Thickness(12,8,12,0)};
+        updatePanel.Children.Add(new Border {Height=1,Background=Line,Margin=new Thickness(0,0,0,10)});
+        updateStatus.Text="Install the app to enable updates.";updateStatus.FontSize=12;
+        updateStatus.Foreground=Muted;updateStatus.TextWrapping=TextWrapping.Wrap;updateStatus.Margin=new Thickness(0,0,0,7);
+        updatePanel.Children.Add(updateStatus);
+        updateAction.Padding=new Thickness(8,7,8,7);updateAction.Visibility=Visibility.Collapsed;
+        updateAction.Click+=async delegate {if(updates!=null)await updates.ActAsync();};
+        updatePanel.Children.Add(updateAction);
+        DockPanel.SetDock(updatePanel,Dock.Bottom);side.Children.Add(updatePanel);side.Children.Add(nav);
         Grid.SetRowSpan(side,2); shell.Children.Add(side);
         foreach(string label in new[]{"Mission recorder","Replay converter","Viewer setup"}){
             int index=navButtons.Count;
@@ -238,6 +251,23 @@ internal sealed class Studio : Window {
     }
     void SetLog(bool value){showLog=value;log.Visibility=value?Visibility.Visible:Visibility.Collapsed;toggleLog.Content=value?"Hide log":"Show log";if(value)log.ScrollToEnd();}
     void State(string message,bool error=false){status.Text=message;status.Foreground=error?Ink("#E9B297"):Muted;}
+    public void EnableUpdates() {
+        Loaded+=async delegate {
+            if(updates!=null)return;
+            try {
+                updates=new AppUpdates(AppUpdates.CreateManager(),delegate{return running;},RefreshUpdates,delegate(string message){incoming.Enqueue(message);});
+                await updates.StartAsync();
+            } catch(Exception e) {
+                updateStatus.Text="Could not initialize updates. See the log.";
+                updateStatus.Foreground=Ink("#E9B297");incoming.Enqueue(e.GetBaseException().Message);
+            }
+        };
+    }
+    void RefreshUpdates() {
+        updateStatus.Text=updates.Status;updateStatus.Foreground=updates.HasError?Ink("#E9B297"):Muted;
+        updateAction.Content=updates.ButtonText;updateAction.IsEnabled=updates.CanAct;
+        updateAction.Visibility=updates.IsInstalled?Visibility.Visible:Visibility.Collapsed;
+    }
     static void OpenFolder(string p){if(!Directory.Exists(p))throw new DirectoryNotFoundException("This folder does not exist yet. Browse to an existing folder or run the export first.");Process.Start("explorer.exe",Paths.Quote(Path.GetFullPath(p)));}
     void StartPs(string name,string script,string dest,string success,params string[] args){
         string ps=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System),@"WindowsPowerShell\v1.0\powershell.exe");
@@ -258,12 +288,14 @@ internal sealed class Studio : Window {
         p.OutputDataReceived+=onLine;p.ErrorDataReceived+=onLine;
         try{p.Start();}catch{p.Dispose();throw;}
         running=true;sourceWarning="";foreach(var b in actions)b.IsEnabled=false;lines.Clear();log.Clear(); incoming.Enqueue(name);
+        if(updates!=null)updates.Refresh();
         SetLog(true);State(name+"…");progress.Visibility=Visibility.Visible;progress.IsIndeterminate=true;
         p.BeginOutputReadLine();p.BeginErrorReadLine();
         Task.Run(delegate{
             int code;try {p.WaitForExit();code=p.ExitCode;}catch(Exception e){incoming.Enqueue(e.Message);code=1;}finally{p.Dispose();}
             Dispatcher.BeginInvoke(new Action(delegate{
                 FlushLog();running=false;progress.IsIndeterminate=false;progress.Visibility=Visibility.Collapsed;foreach(var b in actions)b.IsEnabled=true;
+                if(updates!=null)updates.Refresh();
                 if(code!=0) State(name+" failed. See the job log.",true);
                 else if(sourceWarning.Length>0) State(sourceWarning,true);
                 else State(success+(dest==null?"":"  "+dest));
@@ -279,8 +311,10 @@ internal sealed class Studio : Window {
 }
 internal static class Program {
     [STAThread] public static int Main(string[] args) {
+        Velopack.VelopackApp.Build().SetAutoApplyOnStartup(false).Run();
         try{var app=new Application();var studio=new Studio();
             if(args.Length==2 && args[0]=="--preview"){studio.Preview(args[1]);return 0;}
+            studio.EnableUpdates();
             return app.Run(studio);
         }catch(Exception e){if(args.Length==0)MessageBox.Show(e.GetBaseException().Message,"Drewski Replay Tools");else Console.Error.WriteLine(e);return 1;}
     }

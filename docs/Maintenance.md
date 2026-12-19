@@ -43,3 +43,23 @@ The in-game menus are embedded in each exported mission. Convert a new replay to
 4. Run the [validation checks](../validation/README.md). Create a Windows ZIP with `.\scripts\Package-Windows.ps1 -DestinationZip <new-zip-outside-checkout>`. The packager verifies every archived file against its staged source.
 
 The Windows ZIP places the executable and start guide at its root. **viewer** contains the launcher mod, **docs** contains user instructions and notices, and **Support** holds the producer, recorder, scripts and Node runtime. The source tree keeps these components at the root for editing.
+
+NuGet resolves and downloads packages; this build script handles compiler references and deployment. When changing packages, update its explicit DLL paths and the required-file lists in both packaging scripts. Use compatible .NET Framework assets without MSBuild targets or binding redirects; the selected Velopack/Newtonsoft.Json assets require neither.
+
+## Installer releases and updates
+
+The **Package Windows installer** action consumes the existing `Drewski-Replay-Tools-Windows-x64.zip` asset; it does not rebuild the app. Upload a complete ZIP built with Velopack startup support before publishing the release. Old ZIPs cannot acquire update support merely by being repackaged.
+
+Publishing a release triggers packaging automatically. GitHub does not trigger release actions when a draft is created. For a draft, select **Actions -> Package Windows installer -> Run workflow** and enter its tag. The workflow must be available on the default branch for manual dispatch and at the relevant ref for release events. If the ZIP was uploaded after publication, run the workflow manually.
+
+The version comes from the actual release tag, accepting SemVer such as `1.2.3`, `v1.2.3`, or `v1.2.3-beta.1`. Invalid tags fail. The action extracts the ZIP and uploads `Drewski-Replay-Tools-Setup.exe`, the full update package, and Windows feed artifacts to that same release. It does not create or publish a release or change its draft/prerelease status. The app checks published stable releases only.
+
+The workflow installs the .NET 10 SDK. `global.json` selects the latest installed .NET 10 feature band, and `.config/dotnet-tools.json` pins `vpk` to 1.2.161. The packaging script uses `dotnet tool restore` to restore its NuGet packages, then `dotnet tool run vpk` to create the installer. The SDK is required only for release packaging; `Build.ps1` keeps its existing NuGet installation and direct .NET Framework compilation.
+
+An existing setup asset makes reruns a no-op. The setup is uploaded last so it marks successful completion. Conflicting partial uploads fail without overwriting assets; review and remove incomplete installer artifacts before retrying. Keep the `.nupkg` and `releases.win.json` assets together: the setup alone cannot provide updates.
+
+`app/AppUpdates.cs` owns the startup/hourly checks and the explicit download/restart actions. Auto-apply on startup is disabled in `Main`; ordinary exit does not schedule an apply. Restart is blocked during active toolkit jobs. The package ID stays `DrewskiReplayTools`.
+
+For fork testing, the app and README currently point to `Keboo/Drewski-Replay-Mod`. Before submitting the upstream PR, change the app's `RepositoryUrl` and README download URLs to `businessdrewski-hash/Drewski-Replay-Mod`. The workflow always uses its own repository for asset operations.
+
+No signing certificates are configured. Test installers are unsigned and may produce Windows trust warnings; production code signing requires separately supplied credentials.

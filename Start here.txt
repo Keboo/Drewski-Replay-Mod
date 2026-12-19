@@ -1,6 +1,7 @@
 Drewski Replay Tools
 
-Extract the ZIP and open Drewski Replay Tools.exe. Keep the folders together.
+Run the Windows installer and open Drewski Replay Tools. For a portable copy,
+extract the ZIP and open Drewski Replay Tools.exe. Keep the folders together.
 
 1. Record. In Mission recorder, choose the original mission.sqm. Choose Install
    and export PBO for a multiplayer server, or Install recorder for an Eden test.
