@@ -26,6 +26,55 @@ function Get-InstallerRelease([string]$ReleaseTag,[string]$Repo) {
     return ($json | ConvertFrom-Json)
 }
 
+function Compare-InstallerVersion([string]$Left,[string]$Right) {
+    $leftParts=$Left.Split('+')[0].Split([char[]]'-',2)
+    $rightParts=$Right.Split('+')[0].Split([char[]]'-',2)
+    $leftCore=$leftParts[0].Split('.')
+    $rightCore=$rightParts[0].Split('.')
+    for ($i=0; $i -lt 3; $i++) {
+        $order=([bigint]$leftCore[$i]).CompareTo([bigint]$rightCore[$i])
+        if ($order) { return $order }
+    }
+    if ($leftParts.Count -eq 1 -and $rightParts.Count -eq 1) { return 0 }
+    if ($leftParts.Count -eq 1) { return 1 }
+    if ($rightParts.Count -eq 1) { return -1 }
+    $leftLabels=$leftParts[1].Split('.')
+    $rightLabels=$rightParts[1].Split('.')
+    for ($i=0; $i -lt [Math]::Min($leftLabels.Count,$rightLabels.Count); $i++) {
+        $leftNumeric=$leftLabels[$i] -match '^[0-9]+$'
+        $rightNumeric=$rightLabels[$i] -match '^[0-9]+$'
+        if ($leftNumeric -and $rightNumeric) {
+            $order=([bigint]$leftLabels[$i]).CompareTo([bigint]$rightLabels[$i])
+        } elseif ($leftNumeric -ne $rightNumeric) {
+            if ($leftNumeric) { return -1 } else { return 1 }
+        } else {
+            $order=[StringComparer]::Ordinal.Compare($leftLabels[$i],$rightLabels[$i])
+        }
+        if ($order) { return $order }
+    }
+    return $leftLabels.Count.CompareTo($rightLabels.Count)
+}
+
+function Get-InstallerBaseline([string]$Repo,[string]$Version,[bool]$IncludePrerelease) {
+    $json=Invoke-InstallerGh @('api','--paginate','--slurp',"repos/$Repo/releases?per_page=100")
+    $best=$null
+    foreach ($page in ($json | ConvertFrom-Json)) {
+        foreach ($release in $page) {
+            if ($release.draft -or (!$IncludePrerelease -and $release.prerelease)) { continue }
+            if (!@($release.assets | Where-Object { $_.name -eq 'releases.win.json' }).Count) { continue }
+            foreach ($asset in $release.assets) {
+                if ($asset.name -cnotmatch '^DrewskiReplayTools-(.+)-full\.nupkg$') { continue }
+                $candidate=Get-InstallerVersion $Matches[1]
+                if ((Compare-InstallerVersion $candidate $Version) -ge 0) { continue }
+                if (!$best -or (Compare-InstallerVersion $candidate $best.Version) -gt 0) {
+                    $best=[pscustomobject]@{Tag=$release.tag_name;FileName=$asset.name;Version=$candidate}
+                }
+            }
+        }
+    }
+    return $best
+}
+
 function Expand-InstallerToolkit([string]$Zip,[string]$Destination,[string]$Version,[switch]$RequirePortable) {
     Add-Type -AssemblyName System.IO.Compression,System.IO.Compression.FileSystem
     $base=[IO.Path]::GetFullPath($Destination)+[IO.Path]::DirectorySeparatorChar
@@ -100,7 +149,7 @@ function New-PortableInstallerZip([string]$PortableZip,[string]$Destination,[str
     }
 }
 
-function New-InstallerArtifacts([string]$Toolkit,[string]$Version,[string]$Output) {
+function New-InstallerArtifacts([string]$Toolkit,[string]$Version,[string]$Output,[switch]$RequireDelta) {
     if (!(Get-Command dotnet -ErrorAction SilentlyContinue)) { throw 'Install the .NET 10 SDK to run the Velopack packaging CLI.' }
     Push-Location (Join-Path $PSScriptRoot '..')
     try {
@@ -108,7 +157,7 @@ function New-InstallerArtifacts([string]$Toolkit,[string]$Version,[string]$Outpu
         if ($LASTEXITCODE -ne 0) { throw 'Velopack CLI restore failed.' }
         & dotnet tool run vpk -- pack --packId DrewskiReplayTools --packTitle 'Drewski Replay Tools' `
             --packVersion $Version --packDir $Toolkit --mainExe 'Drewski Replay Tools.exe' `
-            --runtime win-x64 --framework net472 --delta None --outputDir $Output
+            --runtime win-x64 --framework net472 --delta BestSpeed --outputDir $Output
         if ($LASTEXITCODE -ne 0) { throw 'Velopack packaging failed. The ZIP must contain an executable with Velopack startup integration.' }
     } finally { Pop-Location }
     $setup=@(Get-ChildItem -LiteralPath $Output -Filter '*-Setup.exe' -File)
@@ -117,11 +166,22 @@ function New-InstallerArtifacts([string]$Toolkit,[string]$Version,[string]$Outpu
     [IO.File]::Move($setup[0].FullName,$installer)
     $feed=Join-Path $Output 'releases.win.json'
     if (!(Test-Path -LiteralPath $feed -PathType Leaf)) { throw 'Velopack did not produce the Windows update feed.' }
-    $assets=(Get-Content -LiteralPath $feed -Raw | ConvertFrom-Json).Assets
-    $full=@($assets | Where-Object { $_.Type -eq 'Full' -and $_.Version -eq $Version })
-    if ($full.Count -ne 1 -or !(Test-Path -LiteralPath (Join-Path $Output $full[0].FileName) -PathType Leaf)) {
+    $manifest=Get-Content -LiteralPath $feed -Raw | ConvertFrom-Json
+    $assets=@($manifest.Assets | Where-Object { $_.Version -eq $Version })
+    $full=@($assets | Where-Object { $_.Type -eq 'Full' })
+    if ($full.Count -ne 1) {
         throw 'Velopack did not produce the full update package referenced by its feed.'
     }
+    $delta=@($assets | Where-Object { $_.Type -eq 'Delta' })
+    if ($RequireDelta -and $delta.Count -ne 1) { throw 'Velopack did not produce a delta update package from the previous release.' }
+    foreach ($asset in $assets) {
+        if (!(Test-Path -LiteralPath (Join-Path $Output $asset.FileName) -PathType Leaf)) {
+            throw "Velopack did not produce the update package '$($asset.FileName)' referenced by its feed."
+        }
+    }
+    # GitHub's updater combines releases; each release must describe only its own packages.
+    $manifest.Assets=$assets
+    [IO.File]::WriteAllText($feed,($manifest | ConvertTo-Json -Depth 10),[Text.UTF8Encoding]::new($false))
     $portable=@(Get-ChildItem -LiteralPath $Output -Filter '*-Portable.zip' -File)
     if ($portable.Count -ne 1) { throw 'Velopack did not produce exactly one portable ZIP.' }
     New-PortableInstallerZip $portable[0].FullName (Join-Path $Output 'Drewski-Replay-Tools-Windows-x64.zip') $Version
@@ -153,10 +213,23 @@ function Invoke-ReleaseInstaller([string]$ReleaseTag,[string]$Repo,[string]$Scra
             return
         }
         $output=Join-Path $work 'artifacts'
-        New-InstallerArtifacts $toolkit $version $output
-        $files=@(Get-ChildItem -LiteralPath $output -File | Where-Object {
-            $_.Extension -eq '.nupkg' -or $_.Name -eq 'releases.win.json'
+        [void][IO.Directory]::CreateDirectory($output)
+        $baseline=$null
+        if (!$hasInstaller) {
+            $baseline=Get-InstallerBaseline $Repo $version $release.isPrerelease
+            if ($baseline) {
+                Write-Host "Building delta from $($baseline.Version) to $version."
+                Invoke-InstallerGh @('release','download',$baseline.Tag,'--repo',$Repo,'--pattern',$baseline.FileName,'--dir',$output)
+            } else {
+                Write-Host 'No compatible earlier Windows update package exists; building a full-only release.'
+            }
+        }
+        New-InstallerArtifacts $toolkit $version $output -RequireDelta:($null -ne $baseline)
+        $feed=Get-Item -LiteralPath (Join-Path $output 'releases.win.json')
+        $files=@((Get-Content -LiteralPath $feed.FullName -Raw | ConvertFrom-Json).Assets | ForEach-Object {
+            Get-Item -LiteralPath (Join-Path $output $_.FileName)
         } | Sort-Object Name)
+        $files+=@($feed)
         $release=Get-InstallerRelease $release.tagName $Repo
         foreach ($file in $files) {
             $exists=@($release.assets | Where-Object { $_.name -eq $file.Name }).Count -gt 0

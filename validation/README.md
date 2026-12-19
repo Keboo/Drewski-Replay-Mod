@@ -6,7 +6,7 @@ Run commands from the source root. Use a disposable mission and destination fold
 | --- | --- | --- |
 | Desktop build | `.\Build.ps1` | Produces the Windows executable |
 | Updater and release notes | `.\validation\Test-Updater.ps1` after building | Release notes appear beneath update text for available/downloading/pending updates, link to GitHub, and stay hidden without an update; config-free app sources connect to a TLS 1.2-only feed fixture using runtime defaults |
-| Installer and portable uploads | `.\validation\Test-ReleaseInstaller.ps1` | Validates the portable layout and manifest, replaces the release ZIP, preserves existing installer/update assets on migration, handles reruns, excludes legacy `RELEASES`, and uploads new setup last |
+| Installer, delta and portable uploads | `.\validation\Test-ReleaseInstaller.ps1` | Validates portable layout and migration, seeds deltas from the newest eligible earlier Windows release, uploads only current full/delta packages and feed with setup last, supports full-only first releases, and stops on download or delta failures |
 | Recorder installation | `.\recorder\tests\Test-Install.ps1` | Preflight, repeat installation, local edits, backup handling and remote execution checks pass |
 | Recording and conversion | `node producer/tests/smoke.cjs` on a PC with Arma 3 and Node | Selects the requested round, preserves samples and gestures, verifies the PBO, and handles invalid or duplicate destinations |
 | Packaged application | `powershell.exe -STA -File validation/Desktop-Smoke.ps1 -ToolkitDirectory "<extracted app folder>" -Recording "<test RPT>"` | App buttons install, export and convert a mission, then install the replay and verify the server mod and key |
@@ -18,7 +18,7 @@ Run the retail recording checks once with vanilla Arma and again with the suppor
 
 Before distributing, inspect both ZIP inventories. Keep recordings, generated missions, local profiles, previous test results, repository metadata and private signing keys outside the download. Retain the component licenses and the viewer's public signature key.
 
-After building, run `.\validation\Test-ReleaseInstaller.ps1 -WithVelopack` to also package two real releases using the pinned CLI and verify that the extracted portable app is recognized by Velopack, detects the newer release, and downloads it ready to apply. This needs the .NET 10 SDK and restores the local `vpk` tool.
+After building, run `.\validation\Test-ReleaseInstaller.ps1 -WithVelopack` to also package two real releases using the pinned CLI, generate a delta with a current-only feed, and verify that the extracted portable app is recognized by Velopack, detects the newer release, and downloads it ready to apply. This needs the .NET 10 SDK and restores the local `vpk` tool.
 
 ## Vehicle and recording regressions
 
