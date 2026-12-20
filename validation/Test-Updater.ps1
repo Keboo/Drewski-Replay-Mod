@@ -119,10 +119,52 @@ internal static class UpdaterChecks {
         } finally {window.Close();}
         Console.WriteLine("PASS: Release notes visibility, placement and destination across update states.");
     }
+    static void CheckPortableToolkit(string work) {
+        string root=Path.Combine(work,"portable-layout"),current=Path.Combine(root,"current");
+        Directory.CreateDirectory(current);
+        string support=Path.Combine(current,"Support","producer");
+        Directory.CreateDirectory(support);
+        File.WriteAllText(Path.Combine(support,"Convert-Replay.ps1"),"version one");
+        if(Paths.PreparePortableToolkit(current)!=current || !Directory.Exists(support))
+            throw new InvalidOperationException("Installed app contents must not be relocated.");
+        File.WriteAllText(Path.Combine(root,".portable"),"");
+        File.WriteAllText(Path.Combine(current,"sq.version"),"manifest");
+        File.WriteAllText(Path.Combine(current,"Drewski Replay Tools.exe"),"app");
+        File.WriteAllText(Path.Combine(root,"Drewski Replay Tools.exe"),"launcher");
+        File.WriteAllText(Path.Combine(current,"Velopack.dll"),"assembly");
+        File.WriteAllText(Path.Combine(current,"Start here.txt"),"guide");
+        if(Paths.PreparePortableToolkit(current)!=root || Directory.Exists(Path.Combine(current,"Support")) ||
+            File.ReadAllText(Path.Combine(root,"Support","producer","Convert-Replay.ps1"))!="version one" ||
+            File.ReadAllText(Path.Combine(root,"Drewski Replay Tools.exe"))!="launcher" ||
+            !File.Exists(Path.Combine(current,"Velopack.dll")) || !File.Exists(Path.Combine(current,"sq.version")) ||
+            !File.Exists(Path.Combine(root,"Velopack.dll")) || File.Exists(Path.Combine(current,"Start here.txt")))
+            throw new InvalidOperationException("Portable assets must move to the toolkit root without changing its app runtime or launcher.");
+        File.WriteAllText(Path.Combine(root,"Support","user-settings.txt"),"keep");
+        Directory.CreateDirectory(support);
+        File.WriteAllText(Path.Combine(support,"Convert-Replay.ps1"),"version two");
+        Paths.PreparePortableToolkit(current);
+        if(File.ReadAllText(Path.Combine(root,"Support","producer","Convert-Replay.ps1"))!="version two" ||
+            File.ReadAllText(Path.Combine(root,"Support","user-settings.txt"))!="keep")
+            throw new InvalidOperationException("Updates must refresh root assets without deleting unrelated user files.");
+        File.Delete(Path.Combine(root,"Start here.txt"));
+        Directory.CreateDirectory(Path.Combine(root,"Start here.txt"));
+        File.WriteAllText(Path.Combine(current,"Start here.txt"),"updated guide");
+        bool failed=false;
+        try {Paths.PreparePortableToolkit(current);} catch(IOException) {failed=true;} catch(UnauthorizedAccessException) {failed=true;}
+        if(!failed || !File.Exists(Path.Combine(current,"Start here.txt")))
+            throw new InvalidOperationException("Promotion failures must surface and leave source assets available for retry.");
+        Directory.Delete(Path.Combine(root,"Start here.txt"));
+        Paths.PreparePortableToolkit(current);
+        Paths.PreparePortableToolkit(current);
+        if(File.ReadAllText(Path.Combine(root,"Start here.txt"))!="updated guide")
+            throw new InvalidOperationException("Portable asset promotion must be retryable and idempotent.");
+        Console.WriteLine("PASS: Portable assets stay at root after updates; installed paths, runtime, user files and retryable errors are preserved.");
+    }
     [STAThread]
     public static int Main() {
         try {
             SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+            CheckPortableToolkit(AppDomain.CurrentDomain.BaseDirectory);
             CheckReleaseNotes(AppDomain.CurrentDomain.BaseDirectory);
             using(var rsa=RSA.Create()) {
                 rsa.KeySize=2048;

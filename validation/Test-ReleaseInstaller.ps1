@@ -3,6 +3,8 @@ param([switch]$WithVelopack)
 $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot '..\scripts\Package-ReleaseInstaller.ps1') -FunctionsOnly
 $packArtifacts=${function:New-InstallerArtifacts}
+$assertRootLayout=${function:Assert-InstallerRootLayoutSupport}
+function Assert-InstallerRootLayoutSupport([string]$Toolkit) {}
 $uploads=[Collections.Generic.List[string]]::new()
 $uploadArguments=[Collections.Generic.List[string[]]]::new()
 $downloads=[Collections.Generic.List[string]]::new()
@@ -101,7 +103,7 @@ try {
     $payload=Join-Path $work 'staging\Drewski Replay Tools'
     foreach ($name in 'Drewski Replay Tools.exe','Velopack.dll','Newtonsoft.Json.dll',
         'docs\Third-party notices.md','Support\runtime\node.exe','Support\producer\Convert-Replay.ps1',
-        'Support\recorder\Install-Recorder.ps1','viewer\@DrewskiReplayMod\addons\dr_portable.pbo','Start here.txt') {
+        'Support\recorder\Install-Recorder.ps1','viewer\@DrewskiReplayMod\addons\dr_portable.pbo','Start here.txt','LICENSE.md') {
         $file=Join-Path $payload $name
         [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($file))
         [IO.File]::WriteAllText($file,'toolkit fixture: '+$name)
@@ -119,13 +121,40 @@ try {
     [IO.File]::WriteAllText($manifest,$manifestXml)
     $generatedZip=Join-Path $work 'generated.zip'
     [IO.Compression.ZipFile]::CreateFromDirectory($generated,$generatedZip)
+    $nested=Join-Path $work 'nested\Drewski Replay Tools'
+    [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($nested))
+    Copy-Item -LiteralPath $generated -Destination $nested -Recurse
+    $nestedPortableZip=Join-Path $work 'nested-portable.zip'
+    [IO.Compression.ZipFile]::CreateFromDirectory((Join-Path $work 'nested'),$nestedPortableZip)
     $portableZip=Join-Path $work 'portable.zip'
     New-PortableInstallerZip $generatedZip $portableZip '1.2.3'
-    $extracted=Expand-InstallerToolkit $portableZip (Join-Path $work 'portable-check') '1.2.3' -RequirePortable
+    $archive=[IO.Compression.ZipFile]::OpenRead($portableZip)
+    try {
+        $members=@($archive.Entries.FullName)
+        foreach ($name in 'docs/Third-party notices.md','Support/runtime/node.exe','Support/producer/Convert-Replay.ps1',
+            'Support/recorder/Install-Recorder.ps1','viewer/@DrewskiReplayMod/addons/dr_portable.pbo',
+            'Start here.txt','LICENSE.md','Velopack.dll','Newtonsoft.Json.dll','Drewski Replay Tools.exe') {
+            if ($members -cnotcontains "Drewski Replay Tools/$name") { throw "Toolkit member is not beside the launcher: $name" }
+        }
+        if (@($members | Where-Object { $_ -cmatch '/current/(?:docs/|Support/|viewer/|Start here\.txt|LICENSE\.md)' }).Count) {
+            throw 'Toolkit assets must not be nested in current.'
+        }
+    } finally { $archive.Dispose() }
+    $extracted=Expand-InstallerToolkit $portableZip (Join-Path $work 'portable-check') '1.2.3' -RequirePortable -RequireRootLayout
     if ([IO.Path]::GetFileName($extracted) -cne 'current' -or
         (Get-FileHash -LiteralPath (Join-Path $extracted 'Drewski Replay Tools.exe')).Hash -ne
         (Get-FileHash -LiteralPath (Join-Path $payload 'Drewski Replay Tools.exe')).Hash) {
-        throw 'The portable ZIP must preserve the payload inside current, separate from its launcher.'
+        throw 'Installer staging must reassemble the app payload in current, separate from its launcher.'
+    }
+    $portableRoot=[IO.Path]::GetDirectoryName($extracted)
+    foreach ($name in 'Start here.txt','LICENSE.md','docs\Third-party notices.md','Support\runtime\node.exe',
+        'viewer\@DrewskiReplayMod\addons\dr_portable.pbo','Velopack.dll','Newtonsoft.Json.dll') {
+        if ((Get-FileHash -LiteralPath (Join-Path $portableRoot $name)).Hash -ne
+            (Get-FileHash -LiteralPath (Join-Path $payload $name)).Hash -or
+            (Get-FileHash -LiteralPath (Join-Path $extracted $name)).Hash -ne
+            (Get-FileHash -LiteralPath (Join-Path $payload $name)).Hash) {
+            throw "Root assets and reassembled installer payload must retain their contents: $name"
+        }
     }
     Assert-Failure { Expand-InstallerToolkit $portableZip (Join-Path $work 'wrong-version') '1.2.4' } 'manifest does not match'
     Assert-Failure { Expand-InstallerToolkit $legacyZip (Join-Path $work 'not-portable') '1.2.3' -RequirePortable } 'did not produce a portable ZIP'
@@ -133,7 +162,13 @@ try {
     $brokenZip=Join-Path $work 'broken.zip'
     [IO.Compression.ZipFile]::CreateFromDirectory($generated,$brokenZip)
     Assert-Failure { New-PortableInstallerZip $brokenZip (Join-Path $work 'broken-portable.zip') '1.2.3' } "missing 'Update.exe'"
-    Write-Output 'PASS: Portable ZIP keeps its launcher, marker, updater, version manifest and intact toolkit payload.'
+    Assert-Failure { Expand-InstallerToolkit $nestedPortableZip (Join-Path $work 'nested-check') '1.2.3' -RequireRootLayout } 'beside its launcher'
+    $collisionZip=Join-Path $work 'collision.zip'
+    [IO.File]::Copy($generatedZip,$collisionZip)
+    $archive=[IO.Compression.ZipFile]::Open($collisionZip,[IO.Compression.ZipArchiveMode]::Update)
+    try { [void]$archive.CreateEntry('Start here.txt') } finally { $archive.Dispose() }
+    Assert-Failure { New-PortableInstallerZip $collisionZip (Join-Path $work 'collision-portable.zip') '1.2.3' } 'Duplicate portable ZIP member'
+    Write-Output 'PASS: Toolkit assets stay beside the launcher with intact contents; current holds the app runtime and staging reassembles the installer payload.'
 
     Reset-ReleaseFixture $false $false
     Invoke-ReleaseInstaller 'v1.2.3' 'fixture/repository' $work
@@ -147,6 +182,13 @@ try {
     Assert-Uploads @($zipName)
     if (@($downloads | Where-Object { $_.EndsWith('-full.nupkg') }).Count) { throw 'ZIP-only migration must not generate new deltas.' }
     Write-Output 'PASS: Existing installer releases upgrade only the ZIP, preserving the original setup, full package and feed.'
+
+    Reset-ReleaseFixture $true $true
+    $releaseZip=$nestedPortableZip
+    Invoke-ReleaseInstaller 'v1.2.3' 'fixture/repository' $work
+    Assert-Uploads @($zipName)
+    [void](Expand-InstallerToolkit (Join-Path $work 'uploaded.zip') (Join-Path $work 'migrated-check') '1.2.3' -RequirePortable -RequireRootLayout)
+    Write-Output 'PASS: Older nested portable releases upgrade their ZIP without replacing their existing installer or update artifacts.'
 
     Reset-ReleaseFixture $true $true
     Invoke-ReleaseInstaller 'v1.2.3' 'fixture/repository' $work
@@ -258,6 +300,17 @@ try {
     Write-Output 'PASS: Missing deltas and failed base downloads stop before uploading any artifacts.'
     Remove-Item -LiteralPath Function:\dotnet
 
+    Set-Item -LiteralPath Function:\Assert-InstallerRootLayoutSupport -Value $assertRootLayout
+    $framework=Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319'
+    $oldApp=Join-Path $work 'old-app'
+    [void][IO.Directory]::CreateDirectory($oldApp)
+    $oldSource=Join-Path $work 'OldPaths.cs'
+    [IO.File]::WriteAllText($oldSource,'namespace Drewski.Replay { internal static class Paths {} }')
+    & (Join-Path $framework 'csc.exe') /nologo /target:library "/out:$oldApp\Drewski Replay Tools.exe" $oldSource
+    if ($LASTEXITCODE -ne 0) { throw 'Old app fixture compilation failed.' }
+    Assert-Failure { Assert-InstallerRootLayoutSupport $oldApp } 'Rebuild the app and upload a new toolkit ZIP'
+    Write-Output 'PASS: Older executables cannot be repackaged into a layout they do not support.'
+
     if ($WithVelopack) {
         $root=(Get-Item -LiteralPath (Join-Path $PSScriptRoot '..')).FullName
         foreach ($name in 'Drewski Replay Tools.exe','Velopack.dll','Newtonsoft.Json.dll') {
@@ -268,11 +321,19 @@ try {
         & $packArtifacts $payload '1.2.3' $first
         [void][IO.Directory]::CreateDirectory($second)
         Copy-Item -LiteralPath (Join-Path $first 'DrewskiReplayTools-1.2.3-full.nupkg') -Destination $second
+        foreach ($name in 'Start here.txt','docs\Third-party notices.md','Support\producer\Convert-Replay.ps1',
+            'viewer\@DrewskiReplayMod\addons\dr_portable.pbo') {
+            [IO.File]::WriteAllText((Join-Path $payload $name),'updated toolkit fixture: '+$name)
+        }
         & $packArtifacts $payload '1.2.4' $second -RequireDelta
         $feed=Get-Content -LiteralPath (Join-Path $second 'releases.win.json') -Raw | ConvertFrom-Json
         if (@($feed.Assets).Count -ne 2 -or @($feed.Assets | Where-Object { $_.Version -ne '1.2.4' }).Count -or
             @($feed.Assets | Where-Object { $_.Type -eq 'Delta' }).Count -ne 1) { throw 'The real feed must contain only the new full and delta packages.' }
-        $current=Expand-InstallerToolkit (Join-Path $first $zipName) (Join-Path $work 'real-portable') '1.2.3' -RequirePortable
+        $realPortable=Join-Path $work 'real-portable'
+        [IO.Compression.ZipFile]::ExtractToDirectory((Join-Path $first $zipName),$realPortable)
+        $portableRoot=Join-Path $realPortable 'Drewski Replay Tools'
+        $current=Join-Path $portableRoot 'current'
+        if (Test-Path -LiteralPath (Join-Path $current 'Support')) { throw 'The real portable ZIP must not nest toolkit assets in current.' }
         $source=Join-Path $work 'PortableChecks.cs'
         [IO.File]::WriteAllText($source,@'
 using System;
@@ -282,8 +343,14 @@ internal static class PortableChecks {
         try {
             VelopackApp.Build().SetAutoApplyOnStartup(false).Run();
             var manager=new UpdateManager(args[0]);
-            if(!manager.IsInstalled || !manager.IsPortable || manager.CurrentVersion.ToString()!="1.2.3")
+            if(!manager.IsInstalled || !manager.IsPortable || manager.CurrentVersion.ToString()!=args[1])
                 throw new InvalidOperationException("Velopack did not recognize the portable installation.");
+            if(args[1]=="1.2.4") {
+                if(manager.CheckForUpdatesAsync().GetAwaiter().GetResult()!=null)
+                    throw new InvalidOperationException("The updated portable app should be up to date.");
+                Console.WriteLine("PASS: Real Velopack recognizes the applied portable update.");
+                return 0;
+            }
             var update=manager.CheckForUpdatesAsync().GetAwaiter().GetResult();
             if(update==null || update.TargetFullRelease.Version.ToString()!="1.2.4")
                 throw new InvalidOperationException("The portable app did not detect the newer release.");
@@ -300,7 +367,48 @@ internal static class PortableChecks {
         $exe=Join-Path $current 'PortableChecks.exe'
         & (Join-Path $framework 'csc.exe') /nologo /target:exe /platform:x64 "/reference:$current\Velopack.dll" "/out:$exe" $source
         if ($LASTEXITCODE -ne 0) { throw 'Portable updater check compilation failed.' }
-        & $exe $second
+        & $exe $second '1.2.3'
         if ($LASTEXITCODE -ne 0) { throw 'Portable updater check failed.' }
+        $package=Join-Path $portableRoot 'packages\DrewskiReplayTools-1.2.4-full.nupkg'
+        $updater=Start-Process -FilePath (Join-Path $portableRoot 'Update.exe') `
+            -ArgumentList ('apply --norestart --silent --package "'+$package+'"') -PassThru
+        if (!$updater.WaitForExit(120000)) { $updater.Kill(); throw 'Portable update application timed out.' }
+        if ($updater.ExitCode -ne 0) { throw 'Portable update application failed.' }
+        $preview=Start-Process -FilePath (Join-Path $portableRoot 'Drewski Replay Tools.exe') `
+            -ArgumentList ('--preview "'+(Join-Path $work 'portable-preview')+'"') -PassThru
+        if (!$preview.WaitForExit(60000)) { $preview.Kill(); throw 'Portable launcher timed out.' }
+        if ($preview.ExitCode -ne 0) { throw 'The portable launcher failed.' }
+        # The native launcher exits before Update.exe starts the real app.
+        $deadline=[DateTime]::UtcNow.AddSeconds(60)
+        do {
+            $rendered=Test-Path -LiteralPath (Join-Path $work 'portable-preview\help.png')
+            $running=@(Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -eq (Join-Path $current 'Drewski Replay Tools.exe') })
+            if ($rendered -and !$running.Count) { break }
+            if ([DateTime]::UtcNow -ge $deadline) { throw 'The portable launcher did not finish running the updated app.' }
+            Start-Sleep -Milliseconds 100
+        } while ($true)
+        if (!(Test-Path -LiteralPath (Join-Path $work 'portable-preview\recorder.png'))) {
+            throw 'The updated app did not render its recorder page.'
+        }
+        foreach ($name in 'Start here.txt','docs\Third-party notices.md','Support\producer\Convert-Replay.ps1',
+            'viewer\@DrewskiReplayMod\addons\dr_portable.pbo') {
+            if ((Get-FileHash -LiteralPath (Join-Path $portableRoot $name)).Hash -ne
+                (Get-FileHash -LiteralPath (Join-Path $payload $name)).Hash -or
+                (Test-Path -LiteralPath (Join-Path $current $name))) {
+                throw "The updated app must promote toolkit assets back beside the launcher: $name"
+            }
+        }
+        & (Join-Path $framework 'csc.exe') /nologo /target:exe /platform:x64 "/reference:$current\Velopack.dll" "/out:$exe" $source
+        if ($LASTEXITCODE -ne 0) { throw 'Updated portable check compilation failed.' }
+        & $exe $second '1.2.4'
+        if ($LASTEXITCODE -ne 0) { throw 'Updated portable check failed.' }
+        Write-Output 'PASS: The real portable launcher starts the updated app and keeps updated toolkit assets at the enclosing folder root.'
     }
-} finally { Remove-Item -LiteralPath $work -Recurse -Force }
+} finally {
+    foreach ($process in (Get-CimInstance Win32_Process | Where-Object {
+        $_.ExecutablePath -and $_.ExecutablePath.StartsWith($work+[IO.Path]::DirectorySeparatorChar,[StringComparison]::OrdinalIgnoreCase)
+    })) {
+        Stop-Process -Id $process.ProcessId -Force -ErrorAction Stop
+    }
+    Remove-Item -LiteralPath $work -Recurse -Force
+}

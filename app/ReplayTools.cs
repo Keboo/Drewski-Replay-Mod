@@ -22,9 +22,37 @@ using Forms = System.Windows.Forms;
 
 namespace Drewski.Replay {
 internal static class Paths {
-    public static readonly string AppFolder = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location);
+    public static readonly string AppFolder = PreparePortableToolkit(Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location));
     public static readonly string Root = Directory.Exists(Path.Combine(AppFolder,"Support")) ? Path.Combine(AppFolder,"Support") : AppFolder;
     public static readonly string Documents = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+    internal static string PreparePortableToolkit(string binaryFolder) {
+        var parent=Directory.GetParent(binaryFolder);
+        if(parent==null || !Path.GetFileName(binaryFolder).Equals("current",StringComparison.OrdinalIgnoreCase) ||
+            !File.Exists(Path.Combine(parent.FullName,".portable")))return binaryFolder;
+        var toolkit=parent.FullName;
+        // Updates replace current. Promote toolkit assets before resolving any job or guide paths.
+        foreach(var name in new[]{"docs","Support","viewer"}) {
+            var source=Path.Combine(binaryFolder,name);
+            if(Directory.Exists(source))MovePortableDirectory(source,Path.Combine(toolkit,name));
+        }
+        foreach(var name in new[]{"Start here.txt","LICENSE.md","Velopack.dll","Newtonsoft.Json.dll"}) {
+            var source=Path.Combine(binaryFolder,name);
+            if(!File.Exists(source))continue;
+            File.Copy(source,Path.Combine(toolkit,name),true);
+            if(!name.EndsWith(".dll",StringComparison.OrdinalIgnoreCase))File.Delete(source);
+        }
+        return toolkit;
+    }
+    static void MovePortableDirectory(string source,string destination) {
+        Directory.CreateDirectory(destination);
+        foreach(var file in Directory.GetFiles(source)) {
+            File.Copy(file,Path.Combine(destination,Path.GetFileName(file)),true);
+            File.Delete(file);
+        }
+        foreach(var directory in Directory.GetDirectories(source))
+            MovePortableDirectory(directory,Path.Combine(destination,Path.GetFileName(directory)));
+        Directory.Delete(source);
+    }
     public static string Game() {
         var paths = new List<string>();
         foreach (var view in new[] {RegistryView.Registry32, RegistryView.Registry64})

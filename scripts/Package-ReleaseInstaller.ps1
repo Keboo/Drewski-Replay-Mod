@@ -75,7 +75,7 @@ function Get-InstallerBaseline([string]$Repo,[string]$Version,[bool]$IncludePrer
     return $best
 }
 
-function Expand-InstallerToolkit([string]$Zip,[string]$Destination,[string]$Version,[switch]$RequirePortable) {
+function Expand-InstallerToolkit([string]$Zip,[string]$Destination,[string]$Version,[switch]$RequirePortable,[switch]$RequireRootLayout) {
     Add-Type -AssemblyName System.IO.Compression,System.IO.Compression.FileSystem
     $base=[IO.Path]::GetFullPath($Destination)+[IO.Path]::DirectorySeparatorChar
     $members=[Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
@@ -102,27 +102,39 @@ function Expand-InstallerToolkit([string]$Zip,[string]$Destination,[string]$Vers
     $toolkit=Join-Path $Destination 'Drewski Replay Tools'
     $portable=Test-Path -LiteralPath (Join-Path $toolkit '.portable') -PathType Leaf
     if ($RequirePortable -and !$portable) { throw 'Velopack did not produce a portable ZIP.' }
+    $content=$toolkit
     if ($portable) {
-        foreach ($name in 'Update.exe','Drewski Replay Tools.exe','current\sq.version') {
+        foreach ($name in 'Update.exe','Drewski Replay Tools.exe','current\Drewski Replay Tools.exe',
+            'current\Velopack.dll','current\Newtonsoft.Json.dll','current\sq.version') {
             if (!(Test-Path -LiteralPath (Join-Path $toolkit $name) -PathType Leaf)) {
                 throw "The portable ZIP is missing '$name'."
             }
         }
-        $toolkit=Join-Path $toolkit 'current'
-        $manifest=[xml](Get-Content -LiteralPath (Join-Path $toolkit 'sq.version') -Raw)
+        $content=Join-Path $toolkit 'current'
+        $manifest=[xml](Get-Content -LiteralPath (Join-Path $content 'sq.version') -Raw)
         if ($manifest.package.metadata.id -cne 'DrewskiReplayTools' -or
             ($Version -and $manifest.package.metadata.version -cne $Version)) {
             throw 'The portable ZIP manifest does not match this application and release version.'
         }
+        $rootLayout=Test-Path -LiteralPath (Join-Path $toolkit 'Support') -PathType Container
+        if ($RequireRootLayout -and !$rootLayout) { throw 'The portable ZIP must keep the toolkit contents beside its launcher.' }
+        if (!$rootLayout) { $toolkit=$content }
     }
     foreach ($name in 'Drewski Replay Tools.exe','Velopack.dll','Newtonsoft.Json.dll',
-        'docs\Third-party notices.md','Support\runtime\node.exe','Support\producer\Convert-Replay.ps1',
+        'Start here.txt','docs\Third-party notices.md','Support\runtime\node.exe','Support\producer\Convert-Replay.ps1',
         'Support\recorder\Install-Recorder.ps1','viewer\@DrewskiReplayMod\addons\dr_portable.pbo') {
         if (!(Test-Path -LiteralPath (Join-Path $toolkit $name) -PathType Leaf)) {
             throw "The release ZIP is missing '$name'. Upload a complete toolkit ZIP built with Velopack support."
         }
     }
-    return $toolkit
+    if ($portable -and $rootLayout) {
+        # Reassemble the app payload only in scratch space, never package the launcher as the app.
+        foreach ($name in 'docs','Support','viewer','Start here.txt','LICENSE.md','Velopack.dll','Newtonsoft.Json.dll') {
+            $file=Join-Path $toolkit $name
+            if (Test-Path -LiteralPath $file) { Copy-Item -LiteralPath $file -Destination $content -Recurse -Force }
+        }
+    }
+    return $content
 }
 
 function New-PortableInstallerZip([string]$PortableZip,[string]$Destination,[string]$Version) {
@@ -131,25 +143,45 @@ function New-PortableInstallerZip([string]$PortableZip,[string]$Destination,[str
     try {
         $target=[IO.Compression.ZipFile]::Open($Destination,[IO.Compression.ZipArchiveMode]::Create)
         try {
+            $members=[Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
             foreach ($entry in $source.Entries) {
-                $copy=$target.CreateEntry('Drewski Replay Tools/'+$entry.FullName,[IO.Compression.CompressionLevel]::Optimal)
-                $inputStream=$entry.Open()
-                try {
-                    $outputStream=$copy.Open()
-                    try { $inputStream.CopyTo($outputStream) } finally { $outputStream.Dispose() }
-                } finally { $inputStream.Dispose() }
+                $name=$entry.FullName.Replace('\','/')
+                $names=@($name)
+                if ($name -cmatch '^current/((?:docs|Support|viewer)(?:/.*)?|Start here\.txt|LICENSE\.md|Velopack\.dll|Newtonsoft\.Json\.dll)$') {
+                    $names=@($Matches[1])
+                    # The app still loads its assemblies from current; expose copies beside the launcher too.
+                    if ($name.EndsWith('.dll',[StringComparison]::Ordinal)) { $names+=@($name) }
+                }
+                foreach ($name in $names) {
+                    if (!$members.Add($name.TrimEnd('/'))) { throw "Duplicate portable ZIP member: $name" }
+                    $copy=$target.CreateEntry('Drewski Replay Tools/'+$name,[IO.Compression.CompressionLevel]::Optimal)
+                    $inputStream=$entry.Open()
+                    try {
+                        $outputStream=$copy.Open()
+                        try { $inputStream.CopyTo($outputStream) } finally { $outputStream.Dispose() }
+                    } finally { $inputStream.Dispose() }
+                }
             }
         } finally { $target.Dispose() }
     } finally { $source.Dispose() }
     $check=Join-Path ([IO.Path]::GetTempPath()) ('Drewski-portable-check-'+[guid]::NewGuid().ToString('N'))
     try {
-        [void](Expand-InstallerToolkit $Destination $check $Version -RequirePortable)
+        [void](Expand-InstallerToolkit $Destination $check $Version -RequirePortable -RequireRootLayout)
     } finally {
         if (Test-Path -LiteralPath $check) { Remove-Item -LiteralPath $check -Recurse -Force }
     }
 }
 
+function Assert-InstallerRootLayoutSupport([string]$Toolkit) {
+    $assembly=[Reflection.Assembly]::Load([IO.File]::ReadAllBytes((Join-Path $Toolkit 'Drewski Replay Tools.exe')))
+    $paths=$assembly.GetType('Drewski.Replay.Paths')
+    if (!$paths -or !$paths.GetMethod('PreparePortableToolkit',[Reflection.BindingFlags]'NonPublic,Static')) {
+        throw 'Rebuild the app and upload a new toolkit ZIP before packaging: this executable does not support toolkit assets beside the portable launcher.'
+    }
+}
+
 function New-InstallerArtifacts([string]$Toolkit,[string]$Version,[string]$Output,[switch]$RequireDelta) {
+    Assert-InstallerRootLayoutSupport $Toolkit
     if (!(Get-Command dotnet -ErrorAction SilentlyContinue)) { throw 'Install the .NET 10 SDK to run the Velopack packaging CLI.' }
     Push-Location (Join-Path $PSScriptRoot '..')
     try {
@@ -204,7 +236,8 @@ function Invoke-ReleaseInstaller([string]$ReleaseTag,[string]$Repo,[string]$Scra
         Invoke-InstallerGh @('release','download',$release.tagName,'--repo',$Repo,'--pattern',$zipName,'--dir',$work)
         $toolkit=Expand-InstallerToolkit (Join-Path $work $zipName) (Join-Path $work 'extracted') $version
         $isPortable=Test-Path -LiteralPath (Join-Path ([IO.Path]::GetDirectoryName($toolkit)) '.portable') -PathType Leaf
-        if ($hasInstaller -and $isPortable) {
+        $hasRootLayout=$isPortable -and (Test-Path -LiteralPath (Join-Path ([IO.Path]::GetDirectoryName($toolkit)) 'Support') -PathType Container)
+        if ($hasInstaller -and $hasRootLayout) {
             if (@($release.assets | Where-Object { $_.name -eq 'releases.win.json' }).Count -ne 1 -or
                 @($release.assets | Where-Object { $_.name -like '*-full.nupkg' }).Count -ne 1) {
                 throw 'The release has a portable ZIP and installer but is missing its update artifacts.'
@@ -247,7 +280,7 @@ function Invoke-ReleaseInstaller([string]$ReleaseTag,[string]$Repo,[string]$Scra
                 Invoke-InstallerGh @('release','upload',$release.tagName,$file.FullName,'--repo',$Repo)
             }
         }
-        if (!$isPortable) {
+        if (!$hasRootLayout) {
             Invoke-InstallerGh @('release','upload',$release.tagName,(Join-Path $output $zipName),'--repo',$Repo,'--clobber')
         }
         # Upload the installer last, so its presence marks a completed release.
