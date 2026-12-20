@@ -9,8 +9,7 @@ using Velopack.Sources;
 
 namespace Drewski.Replay {
 internal sealed class AppUpdates : IDisposable {
-    // Use the fork while testing; restore the upstream URL before submitting the PR.
-    internal const string RepositoryUrl = "https://github.com/Keboo/Drewski-Replay-Mod";
+    internal const string RepositoryUrl = "https://github.com/businessdrewski-hash/Drewski-Replay-Mod";
     readonly UpdateManager manager;
     readonly Func<bool> jobRunning;
     readonly Action changed;
