@@ -309,7 +309,16 @@ try {
     & (Join-Path $framework 'csc.exe') /nologo /target:library "/out:$oldApp\Drewski Replay Tools.exe" $oldSource
     if ($LASTEXITCODE -ne 0) { throw 'Old app fixture compilation failed.' }
     Assert-Failure { Assert-InstallerRootLayoutSupport $oldApp } 'Rebuild the app and upload a new toolkit ZIP'
-    Write-Output 'PASS: Older executables cannot be repackaged into a layout they do not support.'
+    $oldScripts=Join-Path $oldApp 'scripts'
+    [void][IO.Directory]::CreateDirectory($oldScripts)
+    foreach ($name in 'Package-Windows.ps1','Package-ReleaseInstaller.ps1') {
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot "..\scripts\$name") -Destination $oldScripts
+    }
+    $staleZip=Join-Path $work 'stale-toolkit.zip'
+    Assert-Failure { & (Join-Path $oldScripts 'Package-Windows.ps1') -DestinationZip $staleZip } 'Rebuild the app and upload a new toolkit ZIP'
+    if (Test-Path -LiteralPath $staleZip) { throw 'Stale executables must be rejected before creating a toolkit ZIP.' }
+    Assert-InstallerRootLayoutSupport (Join-Path $PSScriptRoot '..')
+    Write-Output 'PASS: Current builds support the portable layout; older executables are rejected before toolkit ZIP creation or installer packaging.'
 
     if ($WithVelopack) {
         $root=(Get-Item -LiteralPath (Join-Path $PSScriptRoot '..')).FullName
