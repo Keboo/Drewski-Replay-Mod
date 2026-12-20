@@ -295,7 +295,7 @@ internal sealed class Studio : Window {
         Loaded+=async delegate {
             if(updates!=null)return;
             try {
-                updates=new AppUpdates(AppUpdates.CreateManager(),delegate{return running;},RefreshUpdates,delegate(string message){incoming.Enqueue(message);});
+                updates=AppUpdates.Create(delegate{return running;},RefreshUpdates,delegate(string message){incoming.Enqueue(message);});
                 await updates.StartAsync();
             } catch(Exception e) {
                 updateStatus.Text="Could not initialize updates. See the log.";
