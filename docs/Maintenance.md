@@ -48,6 +48,20 @@ NuGet resolves and downloads packages; this build script handles compiler refere
 
 The executable embeds its .NET Framework 4.7.2 target metadata so HTTPS uses the operating system's modern TLS defaults, including on redirects to GitHub release assets. No `.exe.config` is needed; rebuilding removes a leftover config from older builds.
 
+### Build a ZIP without Arma
+
+Use an existing toolkit release ZIP to stage the signed viewer and pinned runtime/native binaries, then rebuild the app and package current source. From the checkout in Windows PowerShell:
+
+```powershell
+.\scripts\Prepare-ReleaseAssets.ps1 -ReferenceZip "$env:USERPROFILE\Downloads\Drewski-Replay-Tools-Windows-x64.zip"
+.\Build.ps1
+.\scripts\Package-Windows.ps1 -DestinationZip "$env:USERPROFILE\Downloads\Drewski-release-new\Drewski-Replay-Tools-Windows-x64.zip"
+```
+
+Choose a fresh output path outside the checkout. The helper accepts staging ZIPs and both portable layouts (toolkit assets beside the launcher or inside `current`). It checks the viewer against `scripts/viewer-hashes.json` and the Node executable/license, BRL reader and compression binaries against pinned SHA-256 hashes. Missing, duplicate, changed or conflicting assets fail without replacing existing files. It never copies the old app, scripts or documentation over current source.
+
+This reuses the signed viewer, not a rebuild of addon-source changes. Those changes still require an Arma-based viewer build with matching signatures and an updated hash manifest. Upload the new staging ZIP to the release; the installer workflow below generates the versioned installer and updater-enabled portable ZIP.
+
 ## Installer releases and updates
 
 The **Package Windows installer** action consumes the existing `Drewski-Replay-Tools-Windows-x64.zip` asset; it does not rebuild the app. Upload a complete ZIP built with Velopack startup support before publishing the release. Old ZIPs cannot acquire update support merely by being repackaged.
