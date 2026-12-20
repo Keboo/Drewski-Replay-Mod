@@ -1,10 +1,9 @@
 /runtime/
 /.build/
-/Drewski Replay Tools.exe*
+/Drewski Replay Tools.exe
 *.dll
 /app-*.exe*
 /producer/rpt/BellumArchive.exe
-/producer/portable/lib/deflate-helper.exe
 # Review the signed mod and derivatives before distributing a public binary release.
 /viewer/@DrewskiReplayMod/
 *.rpt
